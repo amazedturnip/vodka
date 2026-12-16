@@ -14,7 +14,7 @@
 use std::cell::RefCell;
 use std::sync::Mutex;
 
-use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualProtect};
+use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_EXECUTE_READ, PAGE_READWRITE, VirtualAlloc, VirtualFree, VirtualProtect};
 
 use crate::detour::{DetourError, call_site};
 
@@ -130,6 +130,38 @@ pub unsafe fn call_after(target: usize, old: &[u8; 5], after: fn(usize, usize), 
         std::ptr::copy_nonoverlapping(code.as_ptr(), stub as *mut u8, STUB);
         let mut was = 0u32;
         VirtualProtect(stub as *const _, STUB, PAGE_EXECUTE_READ, &mut was);
-        call_site(target, old, stub)
+        match call_site(target, old, stub) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                // SAFETY: the page allocated above, now whole and uncommitted.
+                VirtualFree(stub as *mut _, 0, MEM_RELEASE);
+                SITES.lock().unwrap_or_else(|e| e.into_inner()).pop();
+                Err(e)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sites_len() -> usize {
+        SITES.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
+
+    fn after(_first: usize, _cookie: usize) {}
+
+    #[test]
+    fn call_after_failing_call_site_frees_the_stub_and_drops_the_site() {
+        // `old` does not start with 0xE8, so `call_site` fails with
+        // `OtherCode` before it reads `target`.
+        let old = [0x90u8, 0, 0, 0, 0];
+        let before = sites_len();
+        // SAFETY: `call_site` rejects `old` on its first byte before it reads
+        // `target`, so the fake address is never touched.
+        let r = unsafe { call_after(0x1000, &old, after, 0) };
+        assert!(matches!(r, Err(DetourError::OtherCode(_))), "got {r:?}");
+        assert_eq!(sites_len(), before, "the failed install left its site behind");
     }
 }
