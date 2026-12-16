@@ -13585,7 +13585,7 @@ impl State {
         // A water grid too large for the split pass's six parts is executed
         // as made: the clamp shader would drop every group past part six.
         let mut exempt = hash.and_then(crate::indirect::bounded)
-            .filter(|_| !water.as_ref().is_some_and(|r| r.needs_split && !r.fits_split));
+            .filter(|_| !water.as_ref().is_some_and(|r| water::exempt_from_split(&r)));
         let active_parts = if let Some(hash) = hash && exempt.is_none() && water.is_none() {
             crate::indirect::active_parts(
                 crate::indirect::adaptive_split_enabled(), hash, p.stages[0].translated().threads,
